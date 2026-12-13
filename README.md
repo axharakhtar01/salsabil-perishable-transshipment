@@ -11,6 +11,8 @@ constraints. An **off-season potato export module** runs the same cold
 stores in reverse: Indian potatoes bought in a short harvest window are
 held in store and exported via Nhava Sheva to Saudi Arabia.
 
+Citable record: Abbasia, A. (2026). Contract Terms Inside the Network Model: Perishable Cold-Chain Transshipment Optimisation in AMPL, Chile to Nhava Sheva. Zenodo. [https://doi.org/10.5281/zenodo.25167500](https://doi.org/10.5281/zenodo.25167500)
+
 **Keywords:** AMPL · operations research · mixed-integer programming ·
 supply chain optimisation · cold chain logistics · perishable inventory ·
 transshipment network · reefer container consolidation · inventory
