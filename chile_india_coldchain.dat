@@ -182,3 +182,34 @@ param seller_insurance_per_ton :=
     Gala_Apples        30 ;
 
 param buyer_insurance_rate := 0.008;
+
+# Off-season potato export (illustrative, not company data). Potatoes are
+# procurable in a four-week harvest window (300 t/week); the Saudi reefer
+# programme ex Nhava Sheva takes at most 100 t/week, so the cold store must
+# hold the difference and release it week by week. Prices are round CFR
+# Gulf magnitudes; procurement is cheapest near the UP belt (Delhi_NCR) but
+# that store is far from Nhava Sheva, which the to-port cost prices in.
+set SAUDI_PORTS := Jeddah Dammam;
+
+param potato_supply_week :=
+    1 300  2 300  3 300  4 300
+    5 0    6 0    7 0    8 0
+    9 0    10 0   11 0   12 0 ;
+
+param potato_procure_cost :=
+    Vashi_Mumbai 215
+    Delhi_NCR    185
+    Bengaluru    205 ;
+
+param potato_to_port_cost :=
+    Vashi_Mumbai 20
+    Delhi_NCR    150
+    Bengaluru    130 ;
+
+param potato_holding_cost := 8;      # USD/ton-week, bulk potato chamber
+param potato_handling_cost := 12;    # USD/ton exported
+param potato_export_cap_week := 100; # Tons/week, reefer programme cap
+
+param: potato_export_price potato_freight_reefer lt_potato_export :=
+    Jeddah   420   1600   2
+    Dammam   405   1450   1 ;

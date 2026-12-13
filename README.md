@@ -7,14 +7,17 @@ customs clearance → regional **cold storage** → wholesale markets. The model
 decides shipment flows, **reefer container consolidation** by temperature
 zone, hub choice, cold-store inventory and market deliveries to maximise
 net supply-chain profit subject to **shelf-life**, capacity and lead-time
-constraints.
+constraints. An **off-season potato export module** runs the same cold
+stores in reverse: Indian potatoes bought in a short harvest window are
+held in store and exported via Nhava Sheva to Saudi Arabia.
 
 **Keywords:** AMPL · operations research · mixed-integer programming ·
 supply chain optimisation · cold chain logistics · perishable inventory ·
 transshipment network · reefer container consolidation · inventory
 optimisation · Nhava Sheva · JNPT · Chile–India trade · import logistics ·
 shelf-life management · spoilage · customs clearance · procurement ·
-Incoterms · FOB · CFR · CIF · freight risk
+Incoterms · FOB · CFR · CIF · freight risk · potato export ·
+Saudi Arabia · cold-store utilisation
 
 ## Why this model
 
@@ -52,6 +55,8 @@ flowchart LR
 | `ShipToColdStore`, `InvColdStore` | Cold-store inflows and end-of-week inventory |
 | `DeliverMarket`, `SpoiledQty`, `UnmetDemand` | Market deliveries, spoilage, unserved demand |
 | `ChooseTerm` | Binary purchasing-term choice for the season: FOB, CFR or CIF |
+| `PotatoProcure`, `PotatoInv` | Off-season potato procurement and cold-store inventory |
+| `PotatoExport`, `PotatoReefers` | Weekly potato exports to Jeddah/Dammam, integer reefers |
 
 **Objective** — maximise revenue (counted in the week fruit *arrives* at
 market) minus procurement at the FOB (on-board) goods price, the
@@ -73,6 +78,16 @@ Exactly one term's charges are live in the objective, switched by
 `ChooseTerm` with linearised auxiliary variables — freight is never paid
 twice. `incoterms_scenarios.run` forces each term in turn and compares
 profit at base reefer rates and under a +40% freight shock.
+
+**Off-season potato module** — potatoes are procurable only in a four-week
+harvest window (300 t/week illustrative), while the Saudi reefer programme
+ex Nhava Sheva takes at most 100 t/week. The model buys in the window,
+holds stock in the same cold stores as fruit (sharing
+`cold_storage_cap`), and exports week by week to Jeddah or Dammam at CFR
+prices, paying procurement, bulk holding, store-to-port transport,
+handling and reefer freight. `potato_scenarios.run` solves with the module
+off and on; the profit difference is what keeping the store busy off
+season is worth on this instance.
 
 **Key constraints**
 
@@ -113,7 +128,7 @@ ampl chile_india_coldchain.run
 Expected output on the illustrative instance (HiGHS, 1% MIP gap):
 
 ```text
-=== NET COLD-CHAIN PROFIT: $2994878.00 ===
+=== NET COLD-CHAIN PROFIT: $3066828.00 ===
 Chosen purchasing term: FOB (buyer pays freight + insurance)
 Delivered (t): 2560.0
 Unmet demand (t): 2840.0 total, 0.0 from week 8 (service window)
@@ -121,15 +136,20 @@ Spoiled (t): 0.0
 Leg 1 reefers: 129
 Leg 2 reefers: 129
 Inventory ton-weeks: 0.0
+
+--- OFF-SEASON POTATO EXPORT (Saudi Arabia) ---
+Potatoes procured (t): 1100.0
+Potatoes exported (t): 1100.0 in 55 reefers
+Potato inventory ton-weeks: 3700.0
 ```
 
 And the Incoterms comparison (`ampl incoterms_scenarios.run`):
 
 ```text
 Term    Profit base ($)  Profit +40% frt  Delivered    Reefers
-FOB             2994878          2664558       2560        129
-CFR             2843194          2843194       2570        133
-CIF             2796230          2796230       2570        133
+FOB             3066678          2736508       2560        129
+CFR             2915144          2915144       2570        133
+CIF             2868180          2868180       2570        133
 ```
 
 ## What the illustrative instance shows
@@ -150,11 +170,17 @@ CIF             2796230          2796230       2570        133
   charged per ton, nobody is rewarded for filling the box.
 - **Cherries are a Mumbai-only product** at these lead times. Delhi and
   Bengaluru cannot be reached inside a 5-week shelf life, whatever the price.
-- **Cold storage is not used at all** (0 inventory ton-weeks). With flat
-  weekly prices and demand, pass-through beats storage. Storage only earns
-  its cost under seasonality, price variation or capacity smoothing —
-  which is exactly the extension this model needs next, and a question I
-  want to study properly.
+- **Fruit pass-through beats fruit storage, but potatoes fill the store.**
+  With flat weekly fruit prices and demand, fruit inventory is near zero.
+  The potato module changes the picture: 1,100 t procured in the harvest
+  window, held as 3,700 inventory ton-weeks (peak 700 t in week 4, about
+  88% of the Vashi store), and exported 100 t/week to Saudi Arabia
+  (1,000 t Jeddah, 100 t Dammam, 55 reefers). It adds about **$72k** of
+  profit (about $65/t) over the fruit-only plan. Delhi procurement is
+  cheaper per ton but loses: the store is too far from Nhava Sheva, so
+  all potatoes route through Vashi. The margin survives holding costs up
+  to about $27/ton-week, so it is not an artefact of the $8 bulk rate —
+  but a CFR price fall of more than about $65/t would erase it.
 - Early unmet demand is **structural**: the sea pipeline takes 5–7 weeks to
   fill, so the service penalty starts in week 8. Warm-up unmet demand is
   reported, not hidden.
@@ -169,8 +195,10 @@ CIF             2796230          2796230       2570        133
 - The Incoterms module chooses one term for the whole season and prices
   cost allocation only: it does not model who controls routing under
   CFR/CIF, payment timing or working capital, minimum-cover quality under
-  CIF, or freight-rate uncertainty beyond the +40% scenario. The
-  off-season potato export flow to Saudi Arabia is a planned extension.
+  CIF, or freight-rate uncertainty beyond the +40% scenario.
+- The potato module is deterministic with flat CFR prices, no shrinkage
+  or quality loss in store, no export incentives, and one capped weekly
+  reefer programme; the harvest window and prices are illustrative.
 - Duty is charged on a flat CIF proxy value per product, not a computed
   landed cost.
 
@@ -186,13 +214,15 @@ and defensible assumptions — is why I am applying for the MSc in Logistics
 | `chile_india_coldchain.dat` | Illustrative data instance (see Data above) |
 | `chile_india_coldchain.run` | Solve script and summary report (HiGHS) |
 | `incoterms_scenarios.run` | FOB vs CFR vs CIF comparison, base rates and +40% freight shock |
+| `potato_scenarios.run` | Potato module off vs on: profit and cold-store use |
 
 ## Authorship
 
 Model structure and Salsabil trade context: **Azhar Abbasia**, self-taught
 AMPL. The December 2026 revision — arrival-week revenue accounting,
 shelf-life-feasible delivery routes, cold-store dwell limits, explicit
-unmet demand, the Incoterms module, and this documentation — was prepared with help from my
+unmet demand, the Incoterms module, the off-season potato export module,
+and this documentation — was prepared with help from my
 brother Arshad Abbasia and AI assistance, and is being reviewed by me.
 Data values are illustrative and are not company figures.
 

@@ -47,3 +47,18 @@ display {cs in COLD_STORAGES, p in PRODUCTS:
 
 printf "\n--- NHAVA SHEVA CLEARED VOLUMES (t, by product) ---\n";
 display {p in PRODUCTS} sum {t in WEEKS} ClearedImport['Nhava_Sheva', p, t];
+
+printf "\n--- OFF-SEASON POTATO EXPORT (Saudi Arabia) ---\n";
+printf "Potatoes procured (t): %.1f\n",
+    sum {cs in COLD_STORAGES, t in WEEKS} PotatoProcure[cs, t];
+printf "Potatoes exported (t): %.1f in %d reefers\n",
+    sum {cs in COLD_STORAGES, sp in SAUDI_PORTS, t in WEEKS}
+        PotatoExport[cs, sp, t],
+    sum {sp in SAUDI_PORTS, t in WEEKS} PotatoReefers[sp, t];
+printf "Potato inventory ton-weeks: %.1f\n",
+    sum {cs in COLD_STORAGES, t in WEEKS} PotatoInv[cs, t];
+display {cs in COLD_STORAGES:
+         sum {sp in SAUDI_PORTS, t in WEEKS} PotatoExport[cs, sp, t] > 0}
+    sum {sp in SAUDI_PORTS, t in WEEKS} PotatoExport[cs, sp, t];
+display {sp in SAUDI_PORTS} sum {cs in COLD_STORAGES, t in WEEKS}
+    PotatoExport[cs, sp, t];

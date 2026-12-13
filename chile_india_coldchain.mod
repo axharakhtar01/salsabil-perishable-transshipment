@@ -11,7 +11,10 @@
 # whose minimum harvest-to-market lead time exceeds shelf life are excluded
 # through ALLOWED_DELIVERY in the data file. An Incoterms module (below)
 # chooses one purchasing term for the season -- FOB, CFR or CIF Nhava Sheva --
-# and prices who pays freight and insurance under each. See README.md.
+# and prices who pays freight and insurance under each. An off-season potato
+# export module (below) procures Indian potatoes in the harvest window, holds
+# them in the same cold stores (sharing capacity with fruit inventory), and
+# exports them via Nhava Sheva to Saudi Arabia. See README.md.
 # ==============================================================================
 
 # --- SETS ---
@@ -24,6 +27,7 @@ set MARKETS;                    # Retail/wholesale demand zones
 set PRODUCTS;                   # Cherries, Red_Globe_Grapes, Gala_Apples
 set TEMP_ZONES;                 # Reefer temperature regimes (Minus1C, Plus2C)
 set TERMS;                      # Purchasing terms: FOB, CFR, CIF (Incoterms 2020)
+set SAUDI_PORTS;                # Potato export destinations: Jeddah, Dammam
 
 # Product/market routes that can physically arrive within shelf life.
 # Anything not listed here is forbidden (see data file for the lead-time sum).
@@ -99,6 +103,23 @@ param buyer_insurance_rate >= 0;                 # Fraction of CIF value
 param max_tons {p in PRODUCTS} :=
     T * sum {ph in PACKHOUSES} harvest_supply[ph, p];
 
+# --- OFF-SEASON POTATO EXPORT MODULE ---------------------------------------
+# Indian potatoes are procurable only in a short harvest window, but the
+# Saudi export programme (reefer bookings via Nhava Sheva) runs at a capped
+# weekly rate. The gap between the two is what fills the cold store in the
+# fruit off-season: potatoes are bought in the window, held in the same
+# stores as fruit (sharing cold_storage_cap), and exported week by week.
+# All values illustrative (see data file).
+param potato_supply_week {WEEKS} >= 0;        # Tons procurable per week
+param potato_procure_cost {COLD_STORAGES} >= 0; # USD/ton delivered to store
+param potato_holding_cost >= 0;               # USD per ton-week (bulk chamber)
+param potato_to_port_cost {COLD_STORAGES} >= 0; # USD/ton, store to Nhava Sheva
+param potato_handling_cost >= 0;              # USD/ton exported (stuffing/docs)
+param potato_export_price {SAUDI_PORTS} >= 0; # USD/ton, CFR Saudi port
+param potato_freight_reefer {SAUDI_PORTS} >= 0; # USD per 40ft reefer ex Nhava
+param potato_export_cap_week >= 0;            # Tons/week, reefer programme cap
+param lt_potato_export {SAUDI_PORTS} >= 0, integer; # Weeks, dispatch to arrival
+
 # ==============================================================================
 # DECISION VARIABLES
 # ==============================================================================
@@ -130,6 +151,13 @@ var BuyerReefersLeg2 {TRANSSHIP_HUBS, INDIA_PORTS, TEMP_ZONES, WEEKS} >= 0, inte
 var SellerFreightTons {PRODUCTS} >= 0;
 var SellerInsuredTons {PRODUCTS} >= 0;
 var BuyerInsuredTons {PRODUCTS} >= 0;
+
+# Off-season potato export: procurement into cold stores, inventory held
+# alongside fruit, weekly exports to Saudi ports in integer reefers.
+var PotatoProcure {COLD_STORAGES, WEEKS} >= 0;
+var PotatoInv {COLD_STORAGES, 0..T} >= 0;
+var PotatoExport {COLD_STORAGES, SAUDI_PORTS, WEEKS} >= 0;
+var PotatoReefers {SAUDI_PORTS, WEEKS} >= 0, integer;
 
 # ==============================================================================
 # OBJECTIVE: MAXIMISE NET SUPPLY-CHAIN PROFIT (USD)
@@ -178,7 +206,22 @@ maximize Net_Supply_Chain_Profit:
         (cost_cold_storage[cs] * InvColdStore[cs, p, t]
          + spoilage_penalty[p] * SpoiledQty[cs, p, t])
     - sum {cs in COLD_STORAGES, m in MARKETS, p in PRODUCTS, t in WEEKS}
-        cost_last_mile[cs, m] * DeliverMarket[cs, m, p, t];
+        cost_last_mile[cs, m] * DeliverMarket[cs, m, p, t]
+
+    # 7. Plus the off-season potato export margin: CFR Saudi revenue (counted
+    #    on arrival, so late dispatches earn nothing and are forbidden below)
+    #    minus procurement, holding, store-to-port transport, handling and
+    #    reefer freight ex Nhava Sheva.
+    + sum {cs in COLD_STORAGES, sp in SAUDI_PORTS, t in WEEKS:
+           t + lt_potato_export[sp] <= T}
+        potato_export_price[sp] * PotatoExport[cs, sp, t]
+    - sum {cs in COLD_STORAGES, t in WEEKS}
+        (potato_procure_cost[cs] * PotatoProcure[cs, t]
+         + potato_holding_cost * PotatoInv[cs, t])
+    - sum {cs in COLD_STORAGES, sp in SAUDI_PORTS, t in WEEKS}
+        (potato_to_port_cost[cs] + potato_handling_cost) * PotatoExport[cs, sp, t]
+    - sum {sp in SAUDI_PORTS, t in WEEKS}
+        potato_freight_reefer[sp] * PotatoReefers[sp, t];
 
 # ==============================================================================
 # CONSTRAINTS
@@ -249,7 +292,8 @@ subject to Cold_Storage_Balance {cs in COLD_STORAGES, p in PRODUCTS, t in WEEKS}
         - SpoiledQty[cs, p, t];
 
 subject to Cold_Storage_Capacity {cs in COLD_STORAGES, t in WEEKS}:
-    sum {p in PRODUCTS} InvColdStore[cs, p, t] <= cold_storage_cap[cs];
+    sum {p in PRODUCTS} InvColdStore[cs, p, t] + PotatoInv[cs, t]
+    <= cold_storage_cap[cs];
 
 # 9. Cold-store dwell limit. End-of-week inventory may not exceed arrivals
 #    inside the dwell window, so stock older than max_cold_dwell must have
@@ -340,3 +384,30 @@ subject to Buyer_Insured_Tons_Lower {p in PRODUCTS}:
     BuyerInsuredTons[p]
     >= sum {ph in PACKHOUSES, cp in CHILE_PORTS, t in WEEKS} ShipChile[ph, cp, p, t]
        - max_tons[p] * ChooseTerm['CIF'];
+
+# 13. Off-season potato export. Procurement is limited to the harvest
+#     window; exports run at the capped weekly reefer-programme rate, so
+#     stock bought in the window must be held in the cold store (sharing
+#     capacity with fruit, constraint 8) and drawn down week by week.
+subject to Potato_Supply_Window {t in WEEKS}:
+    sum {cs in COLD_STORAGES} PotatoProcure[cs, t] <= potato_supply_week[t];
+
+subject to Potato_Initial_Inv {cs in COLD_STORAGES}:
+    PotatoInv[cs, 0] = 0;
+
+subject to Potato_Inv_Balance {cs in COLD_STORAGES, t in WEEKS}:
+    PotatoInv[cs, t] = PotatoInv[cs, t - 1] + PotatoProcure[cs, t]
+        - sum {sp in SAUDI_PORTS} PotatoExport[cs, sp, t];
+
+subject to Potato_Export_Packing {sp in SAUDI_PORTS, t in WEEKS}:
+    sum {cs in COLD_STORAGES} PotatoExport[cs, sp, t]
+    <= reefer_cap_tons * PotatoReefers[sp, t];
+
+subject to Potato_Export_Cap {t in WEEKS}:
+    sum {cs in COLD_STORAGES, sp in SAUDI_PORTS} PotatoExport[cs, sp, t]
+    <= potato_export_cap_week;
+
+subject to Potato_No_Late_Export
+    {cs in COLD_STORAGES, sp in SAUDI_PORTS, t in WEEKS:
+     t + lt_potato_export[sp] > T}:
+    PotatoExport[cs, sp, t] = 0;

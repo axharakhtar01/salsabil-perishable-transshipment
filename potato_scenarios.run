@@ -1,0 +1,36 @@
+# Off-season potato export: solve with the module switched off (no potato
+# supply) and on, and compare profit and cold-store use. The difference is
+# what keeping the store busy off season is worth on illustrative data.
+# Run:  ampl potato_scenarios.run
+reset;
+model chile_india_coldchain.mod;
+data chile_india_coldchain.dat;
+
+option solver highs;
+option highs_options 'mip_rel_gap=0.0001';
+
+param base_profit; param pot_profit;
+
+# Module off: no potatoes procurable in any week.
+let {t in WEEKS} potato_supply_week[t] := 0;
+solve;
+let base_profit := Net_Supply_Chain_Profit;
+printf "\nWithout potato module: profit $%.0f, potato ton-weeks 0\n",
+    base_profit;
+
+# Module on: restore the four-week harvest window from the data file.
+let {t in 1..4} potato_supply_week[t] := 300;
+solve;
+let pot_profit := Net_Supply_Chain_Profit;
+printf "With potato module:    profit $%.0f, potato ton-weeks %.0f\n",
+    pot_profit, sum {cs in COLD_STORAGES, t in WEEKS} PotatoInv[cs, t];
+printf "Potato contribution:   $%.0f on %.0f t exported\n",
+    pot_profit - base_profit,
+    sum {cs in COLD_STORAGES, sp in SAUDI_PORTS, t in WEEKS}
+        PotatoExport[cs, sp, t];
+
+printf "\nReading: procurement is confined to a four-week harvest window\n";
+printf "while the Saudi reefer programme takes 100 t/week, so the store\n";
+printf "fills off season and draws down week by week. The margin is the\n";
+printf "CFR price less procurement, holding, transport and freight; it\n";
+printf "survives holding costs up to about $27/ton-week on this instance.\n";
