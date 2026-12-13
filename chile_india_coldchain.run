@@ -1,0 +1,45 @@
+# Run:  ampl chile_india_coldchain.run
+# Solver: HiGHS (open source). Gurobi/CPLEX also work for larger instances.
+reset;
+model chile_india_coldchain.mod;
+data chile_india_coldchain.dat;
+
+option solver highs;
+option highs_options 'mip_rel_gap=0.01';
+solve;
+
+printf "\n=== NET COLD-CHAIN PROFIT: $%.2f ===\n", Net_Supply_Chain_Profit;
+
+printf "\n--- SERVICE LEVEL ---\n";
+printf "Delivered (t): %.1f\n",
+    sum {cs in COLD_STORAGES, m in MARKETS, p in PRODUCTS, t in WEEKS}
+        DeliverMarket[cs, m, p, t];
+printf "Unmet demand (t): %.1f total, %.1f from week %d (service window)\n",
+    sum {m in MARKETS, p in PRODUCTS, t in WEEKS} UnmetDemand[m, p, t],
+    sum {m in MARKETS, p in PRODUCTS, t in WEEKS: t >= first_service_week}
+        UnmetDemand[m, p, t], first_service_week;
+printf "Spoiled (t): %.1f\n",
+    sum {cs in COLD_STORAGES, p in PRODUCTS, t in WEEKS} SpoiledQty[cs, p, t];
+
+printf "\n--- REEFER CONTAINERS ---\n";
+printf "Leg 1 reefers: %d\n",
+    sum {cp in CHILE_PORTS, h in TRANSSHIP_HUBS, z in TEMP_ZONES, t in WEEKS}
+        ReefersLeg1[cp, h, z, t];
+printf "Leg 2 reefers: %d\n",
+    sum {h in TRANSSHIP_HUBS, ip in INDIA_PORTS, z in TEMP_ZONES, t in WEEKS}
+        ReefersLeg2[h, ip, z, t];
+display {h in TRANSSHIP_HUBS, p in PRODUCTS:
+         sum {t in WEEKS} FlowLeg2[h, 'Nhava_Sheva', p, t] > 0}
+    sum {t in WEEKS} FlowLeg2[h, 'Nhava_Sheva', p, t];
+
+printf "\n--- COLD STORAGE ---\n";
+printf "Inventory ton-weeks: %.1f\n",
+    sum {cs in COLD_STORAGES, p in PRODUCTS, t in WEEKS} InvColdStore[cs, p, t];
+display {cs in COLD_STORAGES, p in PRODUCTS:
+         sum {t in WEEKS} DeliverMarket[cs, 'Mumbai_APMC', p, t]
+         + sum {t in WEEKS} DeliverMarket[cs, 'Azadpur_Mandi', p, t]
+         + sum {t in WEEKS} DeliverMarket[cs, 'Bengaluru_Market', p, t] > 0}
+    sum {m in MARKETS, t in WEEKS} DeliverMarket[cs, m, p, t];
+
+printf "\n--- NHAVA SHEVA CLEARED VOLUMES (t, by product) ---\n";
+display {p in PRODUCTS} sum {t in WEEKS} ClearedImport['Nhava_Sheva', p, t];

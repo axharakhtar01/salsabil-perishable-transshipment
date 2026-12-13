@@ -1,0 +1,242 @@
+# ==============================================================================
+# MULTI-ECHELON PERISHABLE IMPORT MODEL: CHILE -> NHAVA SHEVA (INDIA)
+# AMPL mixed-integer program: packhouses -> Chilean ports -> transshipment
+# hubs -> Nhava Sheva (JNPT) customs -> regional cold stores -> markets.
+#
+# Revision notes (December 2026): revenue and demand are now counted in the
+# week fruit ARRIVES at market (not the week it is dispatched); deliveries
+# arriving after the horizon are forbidden; unmet demand is explicit and
+# penalised instead of silently dropped; cold-store dwell is limited by the
+# shelf life remaining after the sea voyage, and product/market combinations
+# whose minimum harvest-to-market lead time exceeds shelf life are excluded
+# through ALLOWED_DELIVERY in the data file. See README.md, "Limitations".
+# ==============================================================================
+
+# --- SETS ---
+set PACKHOUSES;                 # Chilean packhouses (e.g., Rancagua, Curico)
+set CHILE_PORTS;                # San Antonio, Valparaiso
+set TRANSSHIP_HUBS;             # Singapore, Jebel Ali, Colombo
+set INDIA_PORTS;                # Nhava_Sheva (JNPT)
+set COLD_STORAGES;              # Vashi_Mumbai, Delhi_NCR, Bengaluru
+set MARKETS;                    # Retail/wholesale demand zones
+set PRODUCTS;                   # Cherries, Red_Globe_Grapes, Gala_Apples
+set TEMP_ZONES;                 # Reefer temperature regimes (Minus1C, Plus2C)
+
+# Product/market routes that can physically arrive within shelf life.
+# Anything not listed here is forbidden (see data file for the lead-time sum).
+set ALLOWED_DELIVERY within {COLD_STORAGES, MARKETS, PRODUCTS};
+
+param T >= 1, integer;          # Planning horizon in weeks
+set WEEKS := 1..T;
+
+# --- PRODUCT & COLD-CHAIN PARAMETERS ---
+param prod_temp {PRODUCTS} symbolic in TEMP_ZONES;
+param shelf_life {PRODUCTS} >= 1, integer;   # Max weeks, harvest to market
+# Weeks a product may dwell in cold storage: shelf life minus the minimum
+# harvest-to-market transit time. Cherries arrive with no life to spare.
+param max_cold_dwell {PRODUCTS} >= 0, integer;
+param reefer_cap_tons > 0;                   # Payload per 40ft reefer (tons)
+param fob_price {PRODUCTS} >= 0;              # USD per ton, by product
+param selling_price {MARKETS, PRODUCTS} >= 0; # USD per ton, by market/product
+param spoilage_penalty {PRODUCTS} >= 0;
+param unmet_penalty {PRODUCTS} >= 0;         # Extra cost per ton of unmet demand
+param first_service_week >= 1, integer;      # Unmet penalty applies from here:
+                                             # earlier demand is pipeline warm-up
+param cif_value {PRODUCTS} >= 0;             # CIF proxy value per ton, duty base
+
+# --- SUPPLY & DEMAND ---
+param harvest_supply {PACKHOUSES, PRODUCTS} >= 0;  # Tons available per week
+param market_demand {MARKETS, PRODUCTS} >= 0;      # Tons demanded per week
+# Weekly rates are flat in this instance; indexing them by WEEKS is the
+# first extension for seasonality (harvest windows, festival demand).
+
+# --- LEAD TIMES (IN WEEKS) ---
+param lt_inland_chile {PACKHOUSES, CHILE_PORTS} >= 0, integer;
+param lt_leg1 {CHILE_PORTS, TRANSSHIP_HUBS} >= 1, integer;
+param lt_leg2 {TRANSSHIP_HUBS, INDIA_PORTS} >= 1, integer;
+param lt_customs {INDIA_PORTS, PRODUCTS} >= 0, integer;  # Phytosanitary/customs
+param lt_india_dist {INDIA_PORTS, COLD_STORAGES} >= 0, integer;
+param lt_last_mile {COLD_STORAGES, MARKETS} >= 0, integer;
+
+# --- CAPACITIES ---
+param port_reefer_cap {CHILE_PORTS, WEEKS} >= 0;
+param hub_transship_cap {TRANSSHIP_HUBS, WEEKS} >= 0;
+param jnpt_clearance_cap {INDIA_PORTS, WEEKS} >= 0;  # Reefer plug-in/customs
+param cold_storage_cap {COLD_STORAGES} >= 0;         # Total tonnage capacity
+
+# --- COSTS & TARIFFS (USD) ---
+param cost_inland_chile {PACKHOUSES, CHILE_PORTS} >= 0;   # Per ton
+param cost_reefer_leg1 {CHILE_PORTS, TRANSSHIP_HUBS} >= 0; # Per 40ft reefer
+param cost_transship_hub {TRANSSHIP_HUBS} >= 0;            # Handling per reefer
+param cost_reefer_leg2 {TRANSSHIP_HUBS, INDIA_PORTS} >= 0; # Per 40ft reefer
+param import_duty_rate {INDIA_PORTS, PRODUCTS} >= 0;       # Duty fraction of CIF
+param port_demurrage_cost {INDIA_PORTS} >= 0;  # Per ton per week in clearance
+param cost_india_linehaul {INDIA_PORTS, COLD_STORAGES} >= 0; # Reefer truck/ton
+param cost_cold_storage {COLD_STORAGES} >= 0;  # Holding cost per ton-week
+param cost_last_mile {COLD_STORAGES, MARKETS} >= 0;        # Per ton
+
+# ==============================================================================
+# DECISION VARIABLES
+# ==============================================================================
+
+# Echelon 1: packhouse to Chilean port (tons)
+var ShipChile {PACKHOUSES, CHILE_PORTS, PRODUCTS, WEEKS} >= 0;
+
+# Echelon 2: maritime legs 1 and 2 (tons and integer 40ft reefers)
+var FlowLeg1 {CHILE_PORTS, TRANSSHIP_HUBS, PRODUCTS, WEEKS} >= 0;
+var ReefersLeg1 {CHILE_PORTS, TRANSSHIP_HUBS, TEMP_ZONES, WEEKS} >= 0, integer;
+var FlowLeg2 {TRANSSHIP_HUBS, INDIA_PORTS, PRODUCTS, WEEKS} >= 0;
+var ReefersLeg2 {TRANSSHIP_HUBS, INDIA_PORTS, TEMP_ZONES, WEEKS} >= 0, integer;
+
+# Echelon 3: Nhava Sheva clearance, cold-store inventory, market delivery
+var ClearedImport {INDIA_PORTS, PRODUCTS, WEEKS} >= 0;
+var ShipToColdStore {INDIA_PORTS, COLD_STORAGES, PRODUCTS, WEEKS} >= 0;
+var InvColdStore {COLD_STORAGES, PRODUCTS, 0..T} >= 0;
+var DeliverMarket {COLD_STORAGES, MARKETS, PRODUCTS, WEEKS} >= 0;
+var SpoiledQty {COLD_STORAGES, PRODUCTS, WEEKS} >= 0;
+var UnmetDemand {MARKETS, PRODUCTS, WEEKS} >= 0;
+
+# ==============================================================================
+# OBJECTIVE: MAXIMISE NET SUPPLY-CHAIN PROFIT (USD)
+# ==============================================================================
+maximize Net_Supply_Chain_Profit:
+    # 1. Market revenue, counted in the week of ARRIVAL at the market.
+    #    Deliveries arriving after week T earn nothing and are forbidden below.
+    sum {cs in COLD_STORAGES, m in MARKETS, p in PRODUCTS, t in WEEKS:
+         t + lt_last_mile[cs, m] <= T}
+        selling_price[m, p] * DeliverMarket[cs, m, p, t]
+
+    # 2. Less unmet-demand penalty (service level is a decision, not an accident)
+    - sum {m in MARKETS, p in PRODUCTS, t in WEEKS: t >= first_service_week}
+        unmet_penalty[p] * UnmetDemand[m, p, t]
+
+    # 3. Less procurement (FOB) and Chilean inland transport
+    - sum {ph in PACKHOUSES, cp in CHILE_PORTS, p in PRODUCTS, t in WEEKS}
+        (fob_price[p] + cost_inland_chile[ph, cp]) * ShipChile[ph, cp, p, t]
+
+    # 4. Less ocean freight (reefer containers) and transshipment handling
+    - sum {cp in CHILE_PORTS, h in TRANSSHIP_HUBS, z in TEMP_ZONES, t in WEEKS}
+        (cost_reefer_leg1[cp, h] + cost_transship_hub[h]) * ReefersLeg1[cp, h, z, t]
+    - sum {h in TRANSSHIP_HUBS, ip in INDIA_PORTS, z in TEMP_ZONES, t in WEEKS}
+        cost_reefer_leg2[h, ip] * ReefersLeg2[h, ip, z, t]
+
+    # 5. Less import duty on the CIF proxy value, and clearance demurrage.
+    #    Duty is charged on every ton that departs a hub early enough to clear
+    #    within the horizon.
+    - sum {h in TRANSSHIP_HUBS, ip in INDIA_PORTS, p in PRODUCTS, t in WEEKS:
+           t + lt_leg2[h, ip] + lt_customs[ip, p] <= T}
+        import_duty_rate[ip, p] * cif_value[p] * FlowLeg2[h, ip, p, t]
+    - sum {ip in INDIA_PORTS, p in PRODUCTS, t in WEEKS}
+        port_demurrage_cost[ip] * lt_customs[ip, p] * ClearedImport[ip, p, t]
+
+    # 6. Less Indian cold-chain transport, storage, spoilage, last mile
+    - sum {ip in INDIA_PORTS, cs in COLD_STORAGES, p in PRODUCTS, t in WEEKS}
+        cost_india_linehaul[ip, cs] * ShipToColdStore[ip, cs, p, t]
+    - sum {cs in COLD_STORAGES, p in PRODUCTS, t in WEEKS}
+        (cost_cold_storage[cs] * InvColdStore[cs, p, t]
+         + spoilage_penalty[p] * SpoiledQty[cs, p, t])
+    - sum {cs in COLD_STORAGES, m in MARKETS, p in PRODUCTS, t in WEEKS}
+        cost_last_mile[cs, m] * DeliverMarket[cs, m, p, t];
+
+# ==============================================================================
+# CONSTRAINTS
+# ==============================================================================
+
+# 1. Chilean harvest supply limit
+subject to Harvest_Availability {ph in PACKHOUSES, p in PRODUCTS, t in WEEKS}:
+    sum {cp in CHILE_PORTS} ShipChile[ph, cp, p, t] <= harvest_supply[ph, p];
+
+# 2. Flow conservation at Chilean ports (no port inventory: arrivals depart
+#    on leg 1 in the same week they reach the port)
+subject to Chile_Port_Balance {cp in CHILE_PORTS, p in PRODUCTS, t in WEEKS}:
+    sum {ph in PACKHOUSES: t - lt_inland_chile[ph, cp] >= 1}
+        ShipChile[ph, cp, p, t - lt_inland_chile[ph, cp]]
+    = sum {h in TRANSSHIP_HUBS} FlowLeg1[cp, h, p, t];
+
+# 3. Reefer packing with temperature segregation, leg 1: products sharing a
+#    temperature zone may consolidate into the same container; products in
+#    different zones may not. This is where container trips are saved.
+subject to Leg1_Reefer_Packing
+    {cp in CHILE_PORTS, h in TRANSSHIP_HUBS, z in TEMP_ZONES, t in WEEKS}:
+    sum {p in PRODUCTS: prod_temp[p] = z} FlowLeg1[cp, h, p, t]
+    <= reefer_cap_tons * ReefersLeg1[cp, h, z, t];
+
+subject to Chile_Port_Capacity {cp in CHILE_PORTS, t in WEEKS}:
+    sum {h in TRANSSHIP_HUBS, z in TEMP_ZONES} ReefersLeg1[cp, h, z, t]
+    <= port_reefer_cap[cp, t];
+
+# 4. Transshipment hub flow conservation (no hub inventory)
+subject to Transshipment_Balance {h in TRANSSHIP_HUBS, p in PRODUCTS, t in WEEKS}:
+    sum {cp in CHILE_PORTS: t - lt_leg1[cp, h] >= 1}
+        FlowLeg1[cp, h, p, t - lt_leg1[cp, h]]
+    = sum {ip in INDIA_PORTS} FlowLeg2[h, ip, p, t];
+
+# 5. Reefer packing and hub capacity, leg 2 (hub to Nhava Sheva)
+subject to Leg2_Reefer_Packing
+    {h in TRANSSHIP_HUBS, ip in INDIA_PORTS, z in TEMP_ZONES, t in WEEKS}:
+    sum {p in PRODUCTS: prod_temp[p] = z} FlowLeg2[h, ip, p, t]
+    <= reefer_cap_tons * ReefersLeg2[h, ip, z, t];
+
+subject to Hub_Throughput_Cap {h in TRANSSHIP_HUBS, t in WEEKS}:
+    sum {ip in INDIA_PORTS, z in TEMP_ZONES} ReefersLeg2[h, ip, z, t]
+    <= hub_transship_cap[h, t];
+
+# 6. Nhava Sheva arrival and customs/phytosanitary clearance
+subject to JNPT_Customs_Clearance {ip in INDIA_PORTS, p in PRODUCTS, t in WEEKS}:
+    ClearedImport[ip, p, t]
+    = sum {h in TRANSSHIP_HUBS: t - lt_leg2[h, ip] - lt_customs[ip, p] >= 1}
+        FlowLeg2[h, ip, p, t - lt_leg2[h, ip] - lt_customs[ip, p]];
+
+subject to JNPT_Terminal_Cap {ip in INDIA_PORTS, t in WEEKS}:
+    sum {p in PRODUCTS} ClearedImport[ip, p, t]
+    <= jnpt_clearance_cap[ip, t] * reefer_cap_tons;
+
+# 7. Dispatch from Nhava Sheva to regional cold stores (no port inventory)
+subject to JNPT_Dispatch_Balance {ip in INDIA_PORTS, p in PRODUCTS, t in WEEKS}:
+    ClearedImport[ip, p, t] = sum {cs in COLD_STORAGES} ShipToColdStore[ip, cs, p, t];
+
+# 8. Regional cold-store inventory balance
+subject to Initial_Cold_Inv {cs in COLD_STORAGES, p in PRODUCTS}:
+    InvColdStore[cs, p, 0] = 0;
+
+subject to Cold_Storage_Balance {cs in COLD_STORAGES, p in PRODUCTS, t in WEEKS}:
+    InvColdStore[cs, p, t] = InvColdStore[cs, p, t - 1]
+        + sum {ip in INDIA_PORTS: t - lt_india_dist[ip, cs] >= 1}
+            ShipToColdStore[ip, cs, p, t - lt_india_dist[ip, cs]]
+        - sum {m in MARKETS} DeliverMarket[cs, m, p, t]
+        - SpoiledQty[cs, p, t];
+
+subject to Cold_Storage_Capacity {cs in COLD_STORAGES, t in WEEKS}:
+    sum {p in PRODUCTS} InvColdStore[cs, p, t] <= cold_storage_cap[cs];
+
+# 9. Cold-store dwell limit. End-of-week inventory may not exceed arrivals
+#    inside the dwell window, so stock older than max_cold_dwell must have
+#    been delivered or spoiled. This is an aggregate (FIFO-style) ageing
+#    constraint, not true cohort tracking: fresh arrivals can mask old stock.
+#    max_cold_dwell = 0 (cherries) forces same-week pass-through.
+subject to Cold_Dwell_Limit {cs in COLD_STORAGES, p in PRODUCTS, t in WEEKS}:
+    InvColdStore[cs, p, t]
+    <= sum {tau in max(1, t - max_cold_dwell[p] + 1)..t,
+            ip in INDIA_PORTS: tau - lt_india_dist[ip, cs] >= 1}
+        ShipToColdStore[ip, cs, p, tau - lt_india_dist[ip, cs]];
+
+# 10. Only shelf-life-feasible cold-store/market/product routes may deliver,
+#     and nothing may be dispatched so late that it arrives after week T.
+subject to Delivery_Route_Allowed
+    {(cs, m, p) in {COLD_STORAGES, MARKETS, PRODUCTS} diff ALLOWED_DELIVERY,
+     t in WEEKS}:
+    DeliverMarket[cs, m, p, t] = 0;
+
+subject to No_Late_Dispatch
+    {cs in COLD_STORAGES, m in MARKETS, p in PRODUCTS, t in WEEKS:
+     t + lt_last_mile[cs, m] > T}:
+    DeliverMarket[cs, m, p, t] = 0;
+
+# 11. Market demand: arrivals plus explicit unmet demand meet demand exactly.
+#     Early weeks cannot be served (the pipeline starts empty), so unmet
+#     demand there is structural and reported, not hidden.
+subject to Market_Demand_Balance {m in MARKETS, p in PRODUCTS, t in WEEKS}:
+    sum {cs in COLD_STORAGES: t - lt_last_mile[cs, m] >= 1}
+        DeliverMarket[cs, m, p, t - lt_last_mile[cs, m]]
+    + UnmetDemand[m, p, t]
+    = market_demand[m, p];

@@ -1,0 +1,165 @@
+# ==============================================================================
+# ILLUSTRATIVE DATA — NOT SALSABIL INTERNATIONAL COMPANY FIGURES.
+# Network structure, lead times and cost magnitudes are realistic orders of
+# magnitude for the Chile -> Nhava Sheva perishable trade; supply, demand and
+# prices are round illustrative values so the model structure can be read
+# and checked. Replace with anonymised operational data before
+# drawing any commercial conclusion. See README.md, "Data".
+# ==============================================================================
+
+set PACKHOUSES := Rancagua Curico;
+set CHILE_PORTS := San_Antonio Valparaiso;
+set TRANSSHIP_HUBS := Singapore Jebel_Ali;
+set INDIA_PORTS := Nhava_Sheva;
+set COLD_STORAGES := Vashi_Mumbai Delhi_NCR Bengaluru;
+set MARKETS := Mumbai_APMC Azadpur_Mandi Bengaluru_Market;
+set PRODUCTS := Cherries Red_Globe_Grapes Gala_Apples;
+set TEMP_ZONES := Minus1C Plus2C;
+
+# Shelf-life-feasible delivery routes. Minimum harvest-to-market lead time:
+#   inland 0 + leg1 4 (via Singapore) + leg2 1 + customs + India distribution
+#   + last mile. Cherries (shelf 5, customs 0): only Vashi -> Mumbai totals 5.
+#   Grapes (shelf 8, customs 1): routes totalling <= 8. Apples (shelf 12): all.
+set ALLOWED_DELIVERY :=
+    (Vashi_Mumbai, Mumbai_APMC, Cherries)
+
+    (Vashi_Mumbai, Mumbai_APMC, Red_Globe_Grapes)
+    (Vashi_Mumbai, Azadpur_Mandi, Red_Globe_Grapes)
+    (Vashi_Mumbai, Bengaluru_Market, Red_Globe_Grapes)
+    (Delhi_NCR, Azadpur_Mandi, Red_Globe_Grapes)
+    (Delhi_NCR, Mumbai_APMC, Red_Globe_Grapes)
+    (Bengaluru, Bengaluru_Market, Red_Globe_Grapes)
+    (Bengaluru, Mumbai_APMC, Red_Globe_Grapes)
+
+    (Vashi_Mumbai, Mumbai_APMC, Gala_Apples)
+    (Vashi_Mumbai, Azadpur_Mandi, Gala_Apples)
+    (Vashi_Mumbai, Bengaluru_Market, Gala_Apples)
+    (Delhi_NCR, Mumbai_APMC, Gala_Apples)
+    (Delhi_NCR, Azadpur_Mandi, Gala_Apples)
+    (Delhi_NCR, Bengaluru_Market, Gala_Apples)
+    (Bengaluru, Mumbai_APMC, Gala_Apples)
+    (Bengaluru, Azadpur_Mandi, Gala_Apples)
+    (Bengaluru, Bengaluru_Market, Gala_Apples) ;
+
+param T := 12;
+# Sea pipeline takes 5-7 weeks to fill; penalise unmet demand only from
+# week 8, when every market can first be reached. Warm-up unmet demand is
+# still reported by the run file.
+param first_service_week := 8;
+param reefer_cap_tons := 20;
+
+# max_cold_dwell = shelf_life - minimum harvest-to-market transit:
+#   Cherries 5 - 5 = 0, Grapes 8 - 6 = 2, Apples 12 - 6 = 6.
+param: prod_temp shelf_life max_cold_dwell :=
+    Cherries          Minus1C   5   0
+    Red_Globe_Grapes  Minus1C   8   2
+    Gala_Apples       Plus2C   12   6 ;
+
+param spoilage_penalty :=
+    Cherries          3500
+    Red_Globe_Grapes  1800
+    Gala_Apples       1200 ;
+
+param unmet_penalty :=
+    Cherries          1000
+    Red_Globe_Grapes  1000
+    Gala_Apples       1000 ;
+
+# CIF proxy value per ton (duty base) — illustrative.
+param cif_value :=
+    Cherries          3600
+    Red_Globe_Grapes  2300
+    Gala_Apples       1900 ;
+
+# Lead times (weeks)
+param lt_inland_chile: San_Antonio Valparaiso :=
+    Rancagua                 0            0
+    Curico                   0            1 ;
+
+param lt_leg1: Singapore Jebel_Ali :=
+    San_Antonio        4         5
+    Valparaiso         4         5 ;
+
+param lt_leg2: Nhava_Sheva :=
+    Singapore            1
+    Jebel_Ali            1 ;
+
+param lt_customs: Cherries Red_Globe_Grapes Gala_Apples :=
+    Nhava_Sheva          0                1           1 ;
+
+param lt_india_dist: Vashi_Mumbai Delhi_NCR Bengaluru :=
+    Nhava_Sheva                 0         1         1 ;
+
+param lt_last_mile: Mumbai_APMC Azadpur_Mandi Bengaluru_Market :=
+    Vashi_Mumbai              0             1                1
+    Delhi_NCR                 1             0                2
+    Bengaluru                 1             2                0 ;
+
+# Capacities (generous in this illustrative instance; they do not bind)
+param port_reefer_cap default 150;
+param hub_transship_cap default 120;
+param jnpt_clearance_cap default 100;
+
+param cold_storage_cap :=
+    Vashi_Mumbai 800
+    Delhi_NCR    600
+    Bengaluru    500 ;
+
+# Costs (USD)
+param cost_inland_chile: San_Antonio Valparaiso :=
+    Rancagua                    45           55
+    Curico                      60           70 ;
+
+param cost_reefer_leg1: Singapore Jebel_Ali :=
+    San_Antonio              4800      5400
+    Valparaiso               4900      5500 ;
+
+param cost_transship_hub :=
+    Singapore 350
+    Jebel_Ali 400 ;
+
+param cost_reefer_leg2: Nhava_Sheva :=
+    Singapore                  1600
+    Jebel_Ali                  1100 ;
+
+param import_duty_rate: Cherries Red_Globe_Grapes Gala_Apples :=
+    Nhava_Sheva             0.33             0.33        0.50 ;
+
+param port_demurrage_cost := Nhava_Sheva 120;
+
+param cost_india_linehaul: Vashi_Mumbai Delhi_NCR Bengaluru :=
+    Nhava_Sheva                      35       160       135 ;
+
+param cost_cold_storage :=
+    Vashi_Mumbai 25
+    Delhi_NCR    22
+    Bengaluru    24 ;
+
+param cost_last_mile: Mumbai_APMC Azadpur_Mandi Bengaluru_Market :=
+    Vashi_Mumbai                15           140              120
+    Delhi_NCR                  145            15              180
+    Bengaluru                 125           185               15 ;
+
+# Weekly supply and demand (tons/week), FOB and selling prices (USD/ton).
+# Illustrative magnitudes, differentiated by product: cherries are scarce,
+# expensive and Mumbai-only (shelf life); grapes and apples serve all three
+# markets. Demand in the first weeks cannot be met — the sea pipeline takes
+# 5-6 weeks to fill — so early unmet demand is structural, and reported.
+param harvest_supply: Cherries Red_Globe_Grapes Gala_Apples :=
+    Rancagua              80              100           100
+    Curico                60               80            80 ;
+
+param market_demand: Cherries Red_Globe_Grapes Gala_Apples :=
+    Mumbai_APMC           90               70            70
+    Azadpur_Mandi          0               60            60
+    Bengaluru_Market       0               50            50 ;
+
+param fob_price :=
+    Cherries          3400
+    Red_Globe_Grapes  2100
+    Gala_Apples       1700 ;
+
+param selling_price: Cherries Red_Globe_Grapes Gala_Apples :=
+    Mumbai_APMC         6500             4800          4200
+    Azadpur_Mandi          0             4600          4000
+    Bengaluru_Market       0             4700          4100 ;
