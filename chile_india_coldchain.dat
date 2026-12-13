@@ -213,3 +213,22 @@ param potato_export_cap_week := 100; # Tons/week, reefer programme cap
 param: potato_export_price potato_freight_reefer lt_potato_export :=
     Jeddah   420   1600   2
     Dammam   405   1450   1 ;
+
+# --- Stochastic Incoterms + carbon (SYNTHETIC, not company data) -----------
+# Invented freight scenarios for method demonstration: buyer-paid reefer
+# rates soften, hold, tighten or shock. Probabilities are synthetic and
+# sum to 1. Under CFR/CIF the seller's freight charge is fixed in the
+# contract price, so only the FOB buyer's profit moves across scenarios.
+set SCENARIOS := Soft Base Tight Shock;
+param: freight_mult scenario_prob :=
+    Soft    0.9   0.20
+    Base    1.0   0.40
+    Tight   1.2   0.25
+    Shock   1.4   0.15 ;
+
+# Synthetic carbon factors (tCO2e), round illustrative magnitudes only.
+param co2_reefer_leg1 := 3.2;      # per reefer, Chile -> hub
+param co2_reefer_leg2 := 0.9;      # per reefer, hub -> Nhava Sheva
+param co2_potato_reefer := 0.8;    # per reefer, Nhava Sheva -> Saudi
+param co2_cold_ton_week := 0.012;  # per ton-week in cold storage
+param co2_store_fixed_week := 4.0; # per store per week, plant running

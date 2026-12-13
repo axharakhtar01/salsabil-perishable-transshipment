@@ -1,0 +1,109 @@
+# Stochastic Incoterms: the purchasing term is chosen BEFORE the freight
+# scenario is known (here-and-now contract decision); flows adapt per
+# scenario (recourse). For each term we solve every synthetic freight
+# scenario and report expected profit, worst case, and expected regret
+# against choosing the term with perfect information. Carbon accounting
+# (synthetic factors) is reported with and without the potato module.
+# All scenario multipliers, probabilities and carbon factors are
+# SYNTHETIC / illustrative -- not a freight forecast, not company data.
+# Run:  ampl stochastic_incoterms.run
+reset;
+model chile_india_coldchain.mod;
+data chile_india_coldchain.dat;
+
+option solver highs;
+option highs_options 'mip_rel_gap=0.0001';
+
+param scen_profit {TERMS, SCENARIOS};
+param best_scen {SCENARIOS};
+param exp_profit {TERMS};
+param worst_profit {TERMS};
+param exp_regret {TERMS};
+
+# Save base buyer-paid reefer rates; scenarios scale them, hub handling
+# (a port charge, not freight) is not scaled.
+param base_leg1 {cp in CHILE_PORTS, h in TRANSSHIP_HUBS} := cost_reefer_leg1[cp, h];
+param base_leg2 {h in TRANSSHIP_HUBS, ip in INDIA_PORTS} := cost_reefer_leg2[h, ip];
+
+printf "\nSynthetic freight scenarios (probabilities invented for method demo):\n";
+for {s in SCENARIOS}
+    printf "  %-6s freight x%.1f  prob %.2f\n", s, freight_mult[s], scenario_prob[s];
+
+for {k in TERMS} {
+    fix ChooseTerm[k] := 1;
+    for {j in TERMS: j != k} fix ChooseTerm[j] := 0;
+    for {s in SCENARIOS} {
+        let {cp in CHILE_PORTS, h in TRANSSHIP_HUBS}
+            cost_reefer_leg1[cp, h] := freight_mult[s] * base_leg1[cp, h];
+        let {h in TRANSSHIP_HUBS, ip in INDIA_PORTS}
+            cost_reefer_leg2[h, ip] := freight_mult[s] * base_leg2[h, ip];
+        solve;
+        let scen_profit[k, s] := Net_Supply_Chain_Profit;
+    }
+    unfix ChooseTerm;
+}
+# Restore base rates.
+let {cp in CHILE_PORTS, h in TRANSSHIP_HUBS}
+    cost_reefer_leg1[cp, h] := base_leg1[cp, h];
+let {h in TRANSSHIP_HUBS, ip in INDIA_PORTS}
+    cost_reefer_leg2[h, ip] := base_leg2[h, ip];
+
+for {s in SCENARIOS}
+    let best_scen[s] := max {k in TERMS} scen_profit[k, s];
+for {k in TERMS} {
+    let exp_profit[k] :=
+        sum {s in SCENARIOS} scenario_prob[s] * scen_profit[k, s];
+    let worst_profit[k] := min {s in SCENARIOS} scen_profit[k, s];
+    let exp_regret[k] :=
+        sum {s in SCENARIOS} scenario_prob[s] * (best_scen[s] - scen_profit[k, s]);
+}
+
+printf "\n%-6s", "Term";
+for {s in SCENARIOS} printf " %14s", s;
+printf " %14s %14s %14s\n", "Expected", "Worst", "E[regret]";
+for {k in TERMS} {
+    printf "%-6s", k;
+    for {s in SCENARIOS} printf " %14.0f", scen_profit[k, s];
+    printf " %14.0f %14.0f %14.0f\n",
+        exp_profit[k], worst_profit[k], exp_regret[k];
+}
+printf "Perfect-information expected profit: $%.0f\n",
+    sum {s in SCENARIOS} scenario_prob[s] * best_scen[s];
+
+printf "\nReading: FOB has the highest expected profit but carries all the\n";
+printf "freight risk; CFR/CIF fix freight inside the contract price, so\n";
+printf "their profit is scenario-invariant -- the seller markup is an\n";
+printf "insurance premium against the shock scenario. Expected regret is\n";
+printf "the value of knowing the freight scenario before signing.\n";
+
+# Carbon accounting at base rates, FOB, potato module off vs on.
+# Synthetic factors; fixed store footprint included, so filling empty
+# capacity lowers CO2e per delivered tonne even as total CO2e rises.
+fix ChooseTerm['FOB'] := 1;
+fix ChooseTerm['CFR'] := 0;
+fix ChooseTerm['CIF'] := 0;
+param co2_off; param co2_on; param t_off; param t_on;
+
+let {t in WEEKS} potato_supply_week[t] := 0;
+solve;
+let co2_off := Total_CO2e;
+let t_off := sum {cs in COLD_STORAGES, m in MARKETS, p in PRODUCTS, t in WEEKS}
+                 DeliverMarket[cs, m, p, t];
+
+let {t in 1..4} potato_supply_week[t] := 300;
+solve;
+let co2_on := Total_CO2e;
+let t_on := sum {cs in COLD_STORAGES, m in MARKETS, p in PRODUCTS, t in WEEKS}
+                DeliverMarket[cs, m, p, t]
+          + sum {cs in COLD_STORAGES, sp in SAUDI_PORTS, t in WEEKS}
+                PotatoExport[cs, sp, t];
+unfix ChooseTerm;
+
+printf "\nCarbon (synthetic factors, base rates, FOB):\n";
+printf "  Without potato module: %.1f tCO2e on %.0f t delivered = %.3f tCO2e/t\n",
+    co2_off, t_off, co2_off / t_off;
+printf "  With potato module:    %.1f tCO2e on %.0f t delivered = %.3f tCO2e/t\n",
+    co2_on, t_on, co2_on / t_on;
+printf "Total emissions rise with the export flow, but the fixed store\n";
+printf "footprint is spread over more tonnes: empty capacity has a\n";
+printf "carbon cost per tonne even when it earns nothing.\n";

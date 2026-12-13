@@ -17,7 +17,8 @@ transshipment network · reefer container consolidation · inventory
 optimisation · Nhava Sheva · JNPT · Chile–India trade · import logistics ·
 shelf-life management · spoilage · customs clearance · procurement ·
 Incoterms · FOB · CFR · CIF · freight risk · potato export ·
-Saudi Arabia · cold-store utilisation
+Saudi Arabia · cold-store utilisation · stochastic programming ·
+scenario analysis · regret · carbon accounting · CO2e per tonne
 
 ## Why this model
 
@@ -57,6 +58,7 @@ flowchart LR
 | `ChooseTerm` | Binary purchasing-term choice for the season: FOB, CFR or CIF |
 | `PotatoProcure`, `PotatoInv` | Off-season potato procurement and cold-store inventory |
 | `PotatoExport`, `PotatoReefers` | Weekly potato exports to Jeddah/Dammam, integer reefers |
+| `Total_CO2e` | Reporting expression: plan emissions under synthetic carbon factors |
 
 **Objective** — maximise revenue (counted in the week fruit *arrives* at
 market) minus procurement at the FOB (on-board) goods price, the
@@ -185,25 +187,85 @@ CIF             2868180          2868180       2570        133
   fill, so the service penalty starts in week 8. Warm-up unmet demand is
   reported, not hidden.
 
+## Research gaps this model addresses
+
+A December 2026 literature check found the cold-chain frontier in robust
+and stochastic optimisation with freshness targets and carbon limits
+(Ding et al., *Transportation Research Part E*, 2025), and shared
+cold-store capacity treated as admission control between competing
+requests (Liu & Zhao, *International Journal of Production Research*,
+2025). Against that frontier, this small model touches four gaps:
+
+1. **Incoterms as an optimisation decision.** Routing, hub and inventory
+   models treat contract terms as context; we found no journal work
+   choosing FOB/CFR/CIF *inside* the network model under freight-rate
+   uncertainty. `stochastic_incoterms.run` does exactly that: the term is
+   the here-and-now contract decision, flows are recourse, and each term
+   is scored on expected profit, worst case and regret against perfect
+   information, over **synthetic** freight scenarios (×0.9 / ×1.0 / ×1.2 /
+   ×1.4 with invented probabilities 0.20 / 0.40 / 0.25 / 0.15).
+2. **Counter-seasonal shared capacity.** Shared-capacity research pits
+   competing requests against one warehouse. Here an import fruit flow
+   and an off-season potato export flow share the same stores across
+   seasons — a real structure in India, where roughly three-quarters of
+   national cold-storage capacity is used for potatoes, and where
+   official NABCONS estimates put fruit post-harvest losses at
+   6.02–15.05%.
+3. **Shelf-life-feasible market reach.** Freshness models usually price
+   decay as a penalty. Here reach is a hard feasibility cut: cherries
+   can serve Mumbai only, because the voyage consumes their whole shelf
+   life. Which markets are physically reachable is decided before price.
+4. **Carbon of empty capacity.** Emissions accounting (synthetic
+   factors: per reefer leg, per cold-store ton-week, plus a fixed weekly
+   store footprint) shows total CO2e rising with the potato flow while
+   CO2e *per delivered tonne* falls, because the refrigeration plant
+   runs whether the store is full or empty.
+
+Verified results on the synthetic scenarios (HiGHS replication; the
+deterministic baselines reproduce the tables above):
+
+```text
+Term        Soft       Base      Tight      Shock   Expected      Worst  E[regret]
+FOB      3149358    3066828    2901668    2736508    2992496    2736508      30164
+CFR      2915144    2915144    2915144    2915144    2915144    2915144     107516
+CIF      2868180    2868180    2868180    2868180    2868180    2868180     154480
+Perfect-information expected profit: $3022660
+
+Carbon (synthetic factors, base rates, FOB):
+  Without potato module: 673.1 tCO2e on 2560 t delivered = 0.263 tCO2e/t
+  With potato module:    761.5 tCO2e on 3660 t delivered = 0.208 tCO2e/t
+```
+
+Reading: FOB keeps the highest expected profit and the lowest expected
+regret on these invented probabilities, but it alone carries the freight
+risk — its worst case is about $179k below CFR. The CFR/CIF seller
+markup is readable as an insurance premium: a known cost paid to make
+profit scenario-invariant. Expected regret is the value of knowing the
+freight scenario before signing the contract.
+
 ## Limitations and next steps
 
-- Deterministic, flat weekly supply/demand/prices; no seasonality, freight
-  -rate or demand uncertainty, and no sensitivity analysis yet.
+- Flat weekly supply/demand/prices; demand is still deterministic and
+  there is no seasonality. Freight uncertainty enters only through four
+  synthetic scenarios with invented probabilities — no estimated
+  distribution, no decomposition, no robust counterpart yet.
+- Carbon factors are synthetic round values for accounting structure,
+  not measured emission factors; no carbon price or cap in the objective.
 - Shelf-life ageing is an aggregate FIFO-style dwell constraint, not true
   cohort (age-indexed) inventory tracking.
 - No port or hub inventory: arrivals must depart the same week.
 - The Incoterms module chooses one term for the whole season and prices
   cost allocation only: it does not model who controls routing under
-  CFR/CIF, payment timing or working capital, minimum-cover quality under
-  CIF, or freight-rate uncertainty beyond the +40% scenario.
+  CFR/CIF, payment timing or working capital, or minimum-cover quality
+  under CIF. Freight uncertainty is scenario-based and synthetic.
 - The potato module is deterministic with flat CFR prices, no shrinkage
   or quality loss in store, no export incentives, and one capped weekly
   reefer programme; the harvest window and prices are illustrative.
 - Duty is charged on a flat CIF proxy value per product, not a computed
   landed cost.
 
-Closing these gaps — stochastic demand and freight, sensitivity analysis,
-and defensible assumptions — is why I am applying for the MSc in Logistics
+Closing these gaps — stochastic demand, estimated freight distributions,
+robust counterparts and defensible assumptions — is why I am applying for the MSc in Logistics
 (Supply Chain Management) at Molde University College.
 
 ## Files
@@ -215,16 +277,18 @@ and defensible assumptions — is why I am applying for the MSc in Logistics
 | `chile_india_coldchain.run` | Solve script and summary report (HiGHS) |
 | `incoterms_scenarios.run` | FOB vs CFR vs CIF comparison, base rates and +40% freight shock |
 | `potato_scenarios.run` | Potato module off vs on: profit and cold-store use |
+| `stochastic_incoterms.run` | Term choice under synthetic freight scenarios: expected profit, worst case, regret; carbon with/without potato module |
 
 ## Authorship
 
 Model structure and Salsabil trade context: **Azhar Abbasia**, self-taught
 AMPL. The December 2026 revision — arrival-week revenue accounting,
 shelf-life-feasible delivery routes, cold-store dwell limits, explicit
-unmet demand, the Incoterms module, the off-season potato export module,
-and this documentation — was prepared with help from my
+unmet demand, the Incoterms module, the off-season potato export module, the
+stochastic-Incoterms and carbon-accounting extension, and this
+documentation — was prepared with help from my
 brother Arshad Abbasia and AI assistance, and is being reviewed by me.
-Data values are illustrative and are not company figures.
+Data values are illustrative or synthetic and are not company figures.
 
 ## Topics
 

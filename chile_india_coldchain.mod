@@ -28,6 +28,7 @@ set PRODUCTS;                   # Cherries, Red_Globe_Grapes, Gala_Apples
 set TEMP_ZONES;                 # Reefer temperature regimes (Minus1C, Plus2C)
 set TERMS;                      # Purchasing terms: FOB, CFR, CIF (Incoterms 2020)
 set SAUDI_PORTS;                # Potato export destinations: Jeddah, Dammam
+set SCENARIOS;                  # Synthetic freight-rate scenarios (see .dat)
 
 # Product/market routes that can physically arrive within shelf life.
 # Anything not listed here is forbidden (see data file for the lead-time sum).
@@ -120,6 +121,28 @@ param potato_freight_reefer {SAUDI_PORTS} >= 0; # USD per 40ft reefer ex Nhava
 param potato_export_cap_week >= 0;            # Tons/week, reefer programme cap
 param lt_potato_export {SAUDI_PORTS} >= 0, integer; # Weeks, dispatch to arrival
 
+# --- STOCHASTIC INCOTERMS + CARBON ACCOUNTING (SYNTHETIC) -------------------
+# Freight scenarios are SYNTHETIC: invented multipliers and probabilities
+# for method demonstration, not a freight forecast. The purchasing term is
+# the here-and-now (first-stage) decision, chosen before the scenario is
+# known; flows are recourse decisions that adapt per scenario.
+# stochastic_incoterms.run evaluates each term across all scenarios and
+# reports expected profit, worst case and regret vs perfect information.
+param freight_mult {SCENARIOS} > 0;   # Multiplier on buyer-paid reefer rates
+param scenario_prob {SCENARIOS} >= 0; # Synthetic probabilities, sum to 1
+
+# Carbon factors are SYNTHETIC round values (tCO2e), labelled as such:
+# per reefer on each sea leg, per potato reefer, per cold-store ton-week,
+# plus a fixed weekly store footprint (refrigeration plant running whether
+# the store is full or empty -- this is what makes empty capacity visible
+# in CO2e per delivered tonne).
+param co2_reefer_leg1 >= 0;        # tCO2e per reefer, Chile -> hub
+param co2_reefer_leg2 >= 0;        # tCO2e per reefer, hub -> Nhava Sheva
+param co2_potato_reefer >= 0;      # tCO2e per reefer, Nhava Sheva -> Saudi
+param co2_cold_ton_week >= 0;      # tCO2e per ton-week in cold storage
+param co2_store_fixed_week >= 0;   # tCO2e per store per week, fixed
+
+
 # ==============================================================================
 # DECISION VARIABLES
 # ==============================================================================
@@ -158,6 +181,21 @@ var PotatoProcure {COLD_STORAGES, WEEKS} >= 0;
 var PotatoInv {COLD_STORAGES, 0..T} >= 0;
 var PotatoExport {COLD_STORAGES, SAUDI_PORTS, WEEKS} >= 0;
 var PotatoReefers {SAUDI_PORTS, WEEKS} >= 0, integer;
+
+# Total emissions of the current plan (reporting only, not in the objective;
+# synthetic factors above). Fixed store footprint is included so that
+# filling empty capacity shows up in CO2e per delivered tonne.
+var Total_CO2e =
+    co2_reefer_leg1 * sum {cp in CHILE_PORTS, h in TRANSSHIP_HUBS,
+                           z in TEMP_ZONES, t in WEEKS} ReefersLeg1[cp, h, z, t]
+  + co2_reefer_leg2 * sum {h in TRANSSHIP_HUBS, ip in INDIA_PORTS,
+                           z in TEMP_ZONES, t in WEEKS} ReefersLeg2[h, ip, z, t]
+  + co2_potato_reefer * sum {sp in SAUDI_PORTS, t in WEEKS} PotatoReefers[sp, t]
+  + co2_cold_ton_week * (sum {cs in COLD_STORAGES, p in PRODUCTS, t in WEEKS}
+                             InvColdStore[cs, p, t]
+                         + sum {cs in COLD_STORAGES, t in WEEKS}
+                             PotatoInv[cs, t])
+  + co2_store_fixed_week * card(COLD_STORAGES) * T;
 
 # ==============================================================================
 # OBJECTIVE: MAXIMISE NET SUPPLY-CHAIN PROFIT (USD)
