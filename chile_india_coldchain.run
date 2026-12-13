@@ -5,10 +5,14 @@ model chile_india_coldchain.mod;
 data chile_india_coldchain.dat;
 
 option solver highs;
-option highs_options 'mip_rel_gap=0.01';
+option highs_options 'mip_rel_gap=0.0001';
 solve;
 
 printf "\n=== NET COLD-CHAIN PROFIT: $%.2f ===\n", Net_Supply_Chain_Profit;
+printf "Chosen purchasing term: %s\n",
+    if ChooseTerm['FOB'] > 0.5 then "FOB (buyer pays freight + insurance)"
+    else if ChooseTerm['CFR'] > 0.5 then "CFR Nhava Sheva (seller freight, buyer insurance)"
+    else "CIF Nhava Sheva (seller freight + insurance)";
 
 printf "\n--- SERVICE LEVEL ---\n";
 printf "Delivered (t): %.1f\n",

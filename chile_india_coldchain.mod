@@ -9,7 +9,9 @@
 # penalised instead of silently dropped; cold-store dwell is limited by the
 # shelf life remaining after the sea voyage, and product/market combinations
 # whose minimum harvest-to-market lead time exceeds shelf life are excluded
-# through ALLOWED_DELIVERY in the data file. See README.md, "Limitations".
+# through ALLOWED_DELIVERY in the data file. An Incoterms module (below)
+# chooses one purchasing term for the season -- FOB, CFR or CIF Nhava Sheva --
+# and prices who pays freight and insurance under each. See README.md.
 # ==============================================================================
 
 # --- SETS ---
@@ -21,6 +23,7 @@ set COLD_STORAGES;              # Vashi_Mumbai, Delhi_NCR, Bengaluru
 set MARKETS;                    # Retail/wholesale demand zones
 set PRODUCTS;                   # Cherries, Red_Globe_Grapes, Gala_Apples
 set TEMP_ZONES;                 # Reefer temperature regimes (Minus1C, Plus2C)
+set TERMS;                      # Purchasing terms: FOB, CFR, CIF (Incoterms 2020)
 
 # Product/market routes that can physically arrive within shelf life.
 # Anything not listed here is forbidden (see data file for the lead-time sum).
@@ -75,6 +78,27 @@ param cost_india_linehaul {INDIA_PORTS, COLD_STORAGES} >= 0; # Reefer truck/ton
 param cost_cold_storage {COLD_STORAGES} >= 0;  # Holding cost per ton-week
 param cost_last_mile {COLD_STORAGES, MARKETS} >= 0;        # Per ton
 
+# --- INCOTERMS MODULE -------------------------------------------------------
+# One purchasing term is chosen for the whole season (a contract policy, not
+# a per-shipment choice). Cost allocation, Incoterms 2020:
+#   FOB Chilean port : seller delivers on board; BUYER contracts and pays
+#                      ocean freight (reefer rates below) and own insurance.
+#   CFR Nhava Sheva  : SELLER contracts/pays freight to Nhava Sheva, charged
+#                      back inside the price as seller_freight_per_ton;
+#                      buyer still insures. Risk passes on board in Chile.
+#   CIF Nhava Sheva  : as CFR, plus seller-arranged minimum insurance,
+#                      charged as seller_insurance_per_ton.
+# Import duty and clearance are the buyer's under all three terms.
+# The fob_price is the goods price delivered on board, so Chilean inland
+# transport is the seller's cost under every term and is not charged here;
+# cost_inland_chile is kept for the EXW extension.
+param seller_freight_per_ton {PRODUCTS} >= 0;    # Embedded in CFR/CIF price
+param seller_insurance_per_ton {PRODUCTS} >= 0;  # Embedded in CIF price
+param buyer_insurance_rate >= 0;                 # Fraction of CIF value
+# Big-M bound: maximum tons of a product that can ship in the horizon.
+param max_tons {p in PRODUCTS} :=
+    T * sum {ph in PACKHOUSES} harvest_supply[ph, p];
+
 # ==============================================================================
 # DECISION VARIABLES
 # ==============================================================================
@@ -96,6 +120,17 @@ var DeliverMarket {COLD_STORAGES, MARKETS, PRODUCTS, WEEKS} >= 0;
 var SpoiledQty {COLD_STORAGES, PRODUCTS, WEEKS} >= 0;
 var UnmetDemand {MARKETS, PRODUCTS, WEEKS} >= 0;
 
+# Incoterms choice and linearisation auxiliaries. BuyerReefers* equals the
+# physical reefer count under FOB (buyer pays freight) and 0 under CFR/CIF
+# (freight is inside the seller's price). SellerFreightTons / SellerInsuredTons
+# / BuyerInsuredTons do the same job for per-ton charges.
+var ChooseTerm {TERMS} binary;
+var BuyerReefersLeg1 {CHILE_PORTS, TRANSSHIP_HUBS, TEMP_ZONES, WEEKS} >= 0, integer;
+var BuyerReefersLeg2 {TRANSSHIP_HUBS, INDIA_PORTS, TEMP_ZONES, WEEKS} >= 0, integer;
+var SellerFreightTons {PRODUCTS} >= 0;
+var SellerInsuredTons {PRODUCTS} >= 0;
+var BuyerInsuredTons {PRODUCTS} >= 0;
+
 # ==============================================================================
 # OBJECTIVE: MAXIMISE NET SUPPLY-CHAIN PROFIT (USD)
 # ==============================================================================
@@ -110,15 +145,22 @@ maximize Net_Supply_Chain_Profit:
     - sum {m in MARKETS, p in PRODUCTS, t in WEEKS: t >= first_service_week}
         unmet_penalty[p] * UnmetDemand[m, p, t]
 
-    # 3. Less procurement (FOB) and Chilean inland transport
+    # 3. Less procurement at the FOB (on-board) goods price
     - sum {ph in PACKHOUSES, cp in CHILE_PORTS, p in PRODUCTS, t in WEEKS}
-        (fob_price[p] + cost_inland_chile[ph, cp]) * ShipChile[ph, cp, p, t]
+        fob_price[p] * ShipChile[ph, cp, p, t]
 
-    # 4. Less ocean freight (reefer containers) and transshipment handling
+    # 4. Less purchasing-term charges. Under FOB the buyer pays reefer freight
+    #    and hub handling directly (BuyerReefers*) and insures the cargo;
+    #    under CFR/CIF freight is charged per ton inside the seller's price,
+    #    and under CIF insurance is too. Exactly one of these blocks is live,
+    #    selected by ChooseTerm -- freight is never paid twice.
     - sum {cp in CHILE_PORTS, h in TRANSSHIP_HUBS, z in TEMP_ZONES, t in WEEKS}
-        (cost_reefer_leg1[cp, h] + cost_transship_hub[h]) * ReefersLeg1[cp, h, z, t]
+        (cost_reefer_leg1[cp, h] + cost_transship_hub[h]) * BuyerReefersLeg1[cp, h, z, t]
     - sum {h in TRANSSHIP_HUBS, ip in INDIA_PORTS, z in TEMP_ZONES, t in WEEKS}
-        cost_reefer_leg2[h, ip] * ReefersLeg2[h, ip, z, t]
+        cost_reefer_leg2[h, ip] * BuyerReefersLeg2[h, ip, z, t]
+    - sum {p in PRODUCTS} seller_freight_per_ton[p] * SellerFreightTons[p]
+    - sum {p in PRODUCTS} seller_insurance_per_ton[p] * SellerInsuredTons[p]
+    - sum {p in PRODUCTS} buyer_insurance_rate * cif_value[p] * BuyerInsuredTons[p]
 
     # 5. Less import duty on the CIF proxy value, and clearance demurrage.
     #    Duty is charged on every ton that departs a hub early enough to clear
@@ -240,3 +282,61 @@ subject to Market_Demand_Balance {m in MARKETS, p in PRODUCTS, t in WEEKS}:
         DeliverMarket[cs, m, p, t - lt_last_mile[cs, m]]
     + UnmetDemand[m, p, t]
     = market_demand[m, p];
+
+# 12. Incoterms: exactly one purchasing term for the season.
+subject to One_Term: sum {k in TERMS} ChooseTerm[k] = 1;
+
+# Buyer-paid reefers track physical reefers under FOB, and are zero otherwise.
+# (Port/hub weekly reefer caps bound the big-M.)
+subject to Buyer_Reefers1_Upper
+    {cp in CHILE_PORTS, h in TRANSSHIP_HUBS, z in TEMP_ZONES, t in WEEKS}:
+    BuyerReefersLeg1[cp, h, z, t] <= ReefersLeg1[cp, h, z, t];
+subject to Buyer_Reefers1_Term
+    {cp in CHILE_PORTS, h in TRANSSHIP_HUBS, z in TEMP_ZONES, t in WEEKS}:
+    BuyerReefersLeg1[cp, h, z, t] <= port_reefer_cap[cp, t] * ChooseTerm['FOB'];
+subject to Buyer_Reefers1_Lower
+    {cp in CHILE_PORTS, h in TRANSSHIP_HUBS, z in TEMP_ZONES, t in WEEKS}:
+    BuyerReefersLeg1[cp, h, z, t]
+    >= ReefersLeg1[cp, h, z, t] - port_reefer_cap[cp, t] * (1 - ChooseTerm['FOB']);
+
+subject to Buyer_Reefers2_Upper
+    {h in TRANSSHIP_HUBS, ip in INDIA_PORTS, z in TEMP_ZONES, t in WEEKS}:
+    BuyerReefersLeg2[h, ip, z, t] <= ReefersLeg2[h, ip, z, t];
+subject to Buyer_Reefers2_Term
+    {h in TRANSSHIP_HUBS, ip in INDIA_PORTS, z in TEMP_ZONES, t in WEEKS}:
+    BuyerReefersLeg2[h, ip, z, t] <= hub_transship_cap[h, t] * ChooseTerm['FOB'];
+subject to Buyer_Reefers2_Lower
+    {h in TRANSSHIP_HUBS, ip in INDIA_PORTS, z in TEMP_ZONES, t in WEEKS}:
+    BuyerReefersLeg2[h, ip, z, t]
+    >= ReefersLeg2[h, ip, z, t] - hub_transship_cap[h, t] * (1 - ChooseTerm['FOB']);
+
+# Per-ton term charges apply to shipped tons, switched by the chosen term.
+subject to Seller_Freight_Tons_Upper {p in PRODUCTS}:
+    SellerFreightTons[p]
+    <= sum {ph in PACKHOUSES, cp in CHILE_PORTS, t in WEEKS} ShipChile[ph, cp, p, t];
+subject to Seller_Freight_Tons_Term {p in PRODUCTS}:
+    SellerFreightTons[p] <= max_tons[p] * (ChooseTerm['CFR'] + ChooseTerm['CIF']);
+subject to Seller_Freight_Tons_Lower {p in PRODUCTS}:
+    SellerFreightTons[p]
+    >= sum {ph in PACKHOUSES, cp in CHILE_PORTS, t in WEEKS} ShipChile[ph, cp, p, t]
+       - max_tons[p] * ChooseTerm['FOB'];
+
+subject to Seller_Insured_Tons_Upper {p in PRODUCTS}:
+    SellerInsuredTons[p]
+    <= sum {ph in PACKHOUSES, cp in CHILE_PORTS, t in WEEKS} ShipChile[ph, cp, p, t];
+subject to Seller_Insured_Tons_Term {p in PRODUCTS}:
+    SellerInsuredTons[p] <= max_tons[p] * ChooseTerm['CIF'];
+subject to Seller_Insured_Tons_Lower {p in PRODUCTS}:
+    SellerInsuredTons[p]
+    >= sum {ph in PACKHOUSES, cp in CHILE_PORTS, t in WEEKS} ShipChile[ph, cp, p, t]
+       - max_tons[p] * (1 - ChooseTerm['CIF']);
+
+subject to Buyer_Insured_Tons_Upper {p in PRODUCTS}:
+    BuyerInsuredTons[p]
+    <= sum {ph in PACKHOUSES, cp in CHILE_PORTS, t in WEEKS} ShipChile[ph, cp, p, t];
+subject to Buyer_Insured_Tons_Term {p in PRODUCTS}:
+    BuyerInsuredTons[p] <= max_tons[p] * (1 - ChooseTerm['CIF']);
+subject to Buyer_Insured_Tons_Lower {p in PRODUCTS}:
+    BuyerInsuredTons[p]
+    >= sum {ph in PACKHOUSES, cp in CHILE_PORTS, t in WEEKS} ShipChile[ph, cp, p, t]
+       - max_tons[p] * ChooseTerm['CIF'];

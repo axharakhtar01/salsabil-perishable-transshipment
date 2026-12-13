@@ -1,0 +1,52 @@
+# FOB vs CFR vs CIF: force each purchasing term in turn and compare profit,
+# first at base reefer rates, then with buyer-paid freight shocked +40%.
+# Under CFR/CIF the freight charge is fixed inside the seller's price, so a
+# spot-rate shock hits only the FOB buyer. That hedge is what the seller's
+# freight markup buys.
+# Run:  ampl incoterms_scenarios.run
+reset;
+model chile_india_coldchain.mod;
+data chile_india_coldchain.dat;
+
+option solver highs;
+option highs_options 'mip_rel_gap=0.0001';
+
+param base_profit; param shock_profit; param delivered_t; param reefers_n;
+printf "\n%-6s %16s %16s %10s %10s\n",
+    "Term", "Profit base ($)", "Profit +40% frt", "Delivered", "Reefers";
+
+for {k in TERMS} {
+    fix ChooseTerm[k] := 1;
+    for {j in TERMS: j != k} fix ChooseTerm[j] := 0;
+
+    solve;
+    let base_profit := Net_Supply_Chain_Profit;
+
+    # Shock buyer-paid reefer rates +40% (seller's CFR/CIF charge is fixed).
+    let {cp in CHILE_PORTS, h in TRANSSHIP_HUBS}
+        cost_reefer_leg1[cp, h] := 1.4 * cost_reefer_leg1[cp, h];
+    let {h in TRANSSHIP_HUBS, ip in INDIA_PORTS}
+        cost_reefer_leg2[h, ip] := 1.4 * cost_reefer_leg2[h, ip];
+    solve;
+    let shock_profit := Net_Supply_Chain_Profit;
+    let delivered_t := sum {cs in COLD_STORAGES, m in MARKETS, p in PRODUCTS,
+                            t in WEEKS} DeliverMarket[cs, m, p, t];
+    let reefers_n := sum {cp in CHILE_PORTS, h in TRANSSHIP_HUBS,
+                          z in TEMP_ZONES, t in WEEKS} ReefersLeg1[cp, h, z, t];
+    printf "%-6s %16.0f %16.0f %10.0f %10.0f\n",
+        k, base_profit, shock_profit, delivered_t, reefers_n;
+
+    # Restore base rates and release the term choice.
+    let {cp in CHILE_PORTS, h in TRANSSHIP_HUBS}
+        cost_reefer_leg1[cp, h] := cost_reefer_leg1[cp, h] / 1.4;
+    let {h in TRANSSHIP_HUBS, ip in INDIA_PORTS}
+        cost_reefer_leg2[h, ip] := cost_reefer_leg2[h, ip] / 1.4;
+    unfix ChooseTerm;
+}
+
+printf "\nReading: FOB is cheapest while reefer rates hold, because the buyer\n";
+printf "consolidates containers and pays no seller markup. CFR/CIF fix the\n";
+printf "freight cost inside the price, so they win when spot rates jump.\n";
+printf "CIF adds seller-arranged insurance at a markup over the buyer's own\n";
+printf "rate; its value is cover and administration, not price. Under all\n";
+printf "three terms risk passes on board in Chile and duty is the buyer's.\n";

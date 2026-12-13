@@ -13,7 +13,8 @@ constraints.
 supply chain optimisation · cold chain logistics · perishable inventory ·
 transshipment network · reefer container consolidation · inventory
 optimisation · Nhava Sheva · JNPT · Chile–India trade · import logistics ·
-shelf-life management · spoilage · customs clearance · procurement
+shelf-life management · spoilage · customs clearance · procurement ·
+Incoterms · FOB · CFR · CIF · freight risk
 
 ## Why this model
 
@@ -50,12 +51,28 @@ flowchart LR
 | `ClearedImport` | Tons clearing customs at Nhava Sheva |
 | `ShipToColdStore`, `InvColdStore` | Cold-store inflows and end-of-week inventory |
 | `DeliverMarket`, `SpoiledQty`, `UnmetDemand` | Market deliveries, spoilage, unserved demand |
+| `ChooseTerm` | Binary purchasing-term choice for the season: FOB, CFR or CIF |
 
 **Objective** — maximise revenue (counted in the week fruit *arrives* at
-market) minus FOB procurement, inland transport, reefer freight and hub
-handling, import duty on a CIF proxy value, clearance demurrage, Indian
-linehaul, cold-storage holding, spoilage penalties, last-mile delivery and
-an unmet-demand service penalty.
+market) minus procurement at the FOB (on-board) goods price, the
+purchasing-term charges below, import duty on a CIF proxy value, clearance
+demurrage, Indian linehaul, cold-storage holding, spoilage penalties,
+last-mile delivery and an unmet-demand service penalty.
+
+**Incoterms module** — one purchasing term is chosen for the season
+(Incoterms 2020 cost allocation; risk passes on board in Chile under all
+three, and import duty is always the buyer's):
+
+| Term | Ocean freight | Insurance |
+|---|---|---|
+| **FOB** Chilean port | Buyer contracts and pays reefer rates, chooses hub, consolidates containers | Buyer, at own rate (0.8% of CIF value) |
+| **CFR** Nhava Sheva | Seller arranges; charged per ton inside the price, with a markup | Buyer, at own rate |
+| **CIF** Nhava Sheva | Seller arranges; charged per ton inside the price | Seller-arranged minimum cover, charged per ton at a markup |
+
+Exactly one term's charges are live in the objective, switched by
+`ChooseTerm` with linearised auxiliary variables — freight is never paid
+twice. `incoterms_scenarios.run` forces each term in turn and compares
+profit at base reefer rates and under a +40% freight shock.
 
 **Key constraints**
 
@@ -96,13 +113,23 @@ ampl chile_india_coldchain.run
 Expected output on the illustrative instance (HiGHS, 1% MIP gap):
 
 ```text
-=== NET COLD-CHAIN PROFIT: $2914830.00 ===
-Delivered (t): 2570.0
-Unmet demand (t): 2830.0 total, 0.0 from week 8 (service window)
+=== NET COLD-CHAIN PROFIT: $2994878.00 ===
+Chosen purchasing term: FOB (buyer pays freight + insurance)
+Delivered (t): 2560.0
+Unmet demand (t): 2840.0 total, 0.0 from week 8 (service window)
 Spoiled (t): 0.0
-Leg 1 reefers: 132
-Leg 2 reefers: 132
+Leg 1 reefers: 129
+Leg 2 reefers: 129
 Inventory ton-weeks: 0.0
+```
+
+And the Incoterms comparison (`ampl incoterms_scenarios.run`):
+
+```text
+Term    Profit base ($)  Profit +40% frt  Delivered    Reefers
+FOB             2994878          2664558       2560        129
+CFR             2843194          2843194       2570        133
+CIF             2796230          2796230       2570        133
 ```
 
 ## What the illustrative instance shows
@@ -110,8 +137,17 @@ Inventory ton-weeks: 0.0
 - **Singapore beats Jebel Ali** on total reefer cost ($6,750 vs $6,900 per
   container across both legs plus handling), even though Jebel Ali has the
   cheaper second leg. Pricing one leg at a time gives the wrong hub.
-- **Reefers run 97% full** (2,570 t in 132 containers) because temperature
-  -zone consolidation lets cherries and grapes share containers.
+- **Reefers run 99% full** under FOB (2,560 t in 129 containers) because
+  temperature-zone consolidation lets cherries and grapes share containers.
+- **FOB wins while freight rates hold; CFR/CIF are a hedge.** FOB beats CFR
+  by about $152k at base rates because the buyer consolidates and pays no
+  seller markup — but a freight rise of roughly **18%** erases that
+  advantage, and at +40% CFR is ahead by about $179k because its freight
+  charge is fixed inside the contract price. CIF trails CFR by about $47k:
+  seller-arranged insurance is priced above the buyer's own rate, so its
+  value is cover and administration, not price. Note also that under
+  CFR/CIF the plan ships 10 t more in 4 more containers — when freight is
+  charged per ton, nobody is rewarded for filling the box.
 - **Cherries are a Mumbai-only product** at these lead times. Delhi and
   Bengaluru cannot be reached inside a 5-week shelf life, whatever the price.
 - **Cold storage is not used at all** (0 inventory ton-weeks). With flat
@@ -130,9 +166,11 @@ Inventory ton-weeks: 0.0
 - Shelf-life ageing is an aggregate FIFO-style dwell constraint, not true
   cohort (age-indexed) inventory tracking.
 - No port or hub inventory: arrivals must depart the same week.
-- Purchasing terms (**FOB / CIF / CFR**) are context here, not yet a model
-  decision; adding Incoterm selection and the off-season potato export flow
-  to Saudi Arabia are planned extensions.
+- The Incoterms module chooses one term for the whole season and prices
+  cost allocation only: it does not model who controls routing under
+  CFR/CIF, payment timing or working capital, minimum-cover quality under
+  CIF, or freight-rate uncertainty beyond the +40% scenario. The
+  off-season potato export flow to Saudi Arabia is a planned extension.
 - Duty is charged on a flat CIF proxy value per product, not a computed
   landed cost.
 
@@ -147,13 +185,14 @@ and defensible assumptions — is why I am applying for the MSc in Logistics
 | `chile_india_coldchain.mod` | AMPL model: sets, parameters, variables, objective, constraints |
 | `chile_india_coldchain.dat` | Illustrative data instance (see Data above) |
 | `chile_india_coldchain.run` | Solve script and summary report (HiGHS) |
+| `incoterms_scenarios.run` | FOB vs CFR vs CIF comparison, base rates and +40% freight shock |
 
 ## Authorship
 
 Model structure and Salsabil trade context: **Azhar Abbasia**, self-taught
 AMPL. The December 2026 revision — arrival-week revenue accounting,
 shelf-life-feasible delivery routes, cold-store dwell limits, explicit
-unmet demand, and this documentation — was prepared with help from my
+unmet demand, the Incoterms module, and this documentation — was prepared with help from my
 brother Arshad Abbasia and AI assistance, and is being reviewed by me.
 Data values are illustrative and are not company figures.
 
@@ -162,4 +201,4 @@ Data values are illustrative and are not company figures.
 `ampl` `operations-research` `mixed-integer-programming`
 `supply-chain-optimization` `cold-chain` `perishable-inventory`
 `transshipment` `logistics` `inventory-optimization` `reefer`
-`nhava-sheva` `procurement`
+`nhava-sheva` `procurement` `incoterms`

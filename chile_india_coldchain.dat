@@ -15,6 +15,7 @@ set COLD_STORAGES := Vashi_Mumbai Delhi_NCR Bengaluru;
 set MARKETS := Mumbai_APMC Azadpur_Mandi Bengaluru_Market;
 set PRODUCTS := Cherries Red_Globe_Grapes Gala_Apples;
 set TEMP_ZONES := Minus1C Plus2C;
+set TERMS := FOB CFR CIF;
 
 # Shelf-life-feasible delivery routes. Minimum harvest-to-market lead time:
 #   inland 0 + leg1 4 (via Singapore) + leg2 1 + customs + India distribution
@@ -163,3 +164,21 @@ param selling_price: Cherries Red_Globe_Grapes Gala_Apples :=
     Mumbai_APMC         6500             4800          4200
     Azadpur_Mandi          0             4600          4000
     Bengaluru_Market       0             4700          4100 ;
+
+# Incoterms charges (illustrative). Buyer-paid freight under FOB costs about
+# $337/ton at a full 20 t reefer via Singapore ((4800+350+1600)/20); the
+# seller's embedded CFR/CIF freight charge carries a markup over that, in
+# exchange for fixing the freight cost in the contract price. Seller CIF
+# insurance (minimum cover) is likewise priced above the buyer's own rate
+# (0.8% of CIF value: cherries $28.80/t, grapes $18.40/t, apples $15.20/t).
+param seller_freight_per_ton :=
+    Cherries          420
+    Red_Globe_Grapes  400
+    Gala_Apples       400 ;
+
+param seller_insurance_per_ton :=
+    Cherries           55
+    Red_Globe_Grapes   35
+    Gala_Apples        30 ;
+
+param buyer_insurance_rate := 0.008;
